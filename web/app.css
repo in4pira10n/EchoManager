@@ -191,6 +191,7 @@ html[data-theme="dark"] .em-task-details-grid .echo-metric__icon[data-echo-symbo
   transition: opacity .18s ease, transform .18s ease;
 }
 .em-toast.show { opacity: 1; transform: translateY(0); }
+.em-toast a { margin-inline-start: 8px; color: inherit; pointer-events: auto; }
 html[data-theme="light"] .em-toast {
   border-color: rgba(60, 60, 67, .14);
   background: color-mix(in srgb, #ffffff 92%, var(--em-canvas));
@@ -218,7 +219,6 @@ html[data-theme="light"] .em-toast {
   color: var(--em-text);
   transition: background-color .18s ease, transform .18s ease;
 }
-.echo-library-card.em-task-card[role="button"]:hover { transform: translateY(-1px); }
 .echo-library-card.em-task-card.em-task-card--stopped,
 .echo-library-card.em-task-card.em-task-card--stopped.active {
   --card: var(--em-task-card-stopped);
@@ -234,11 +234,13 @@ html[data-theme="light"] .em-toast {
   --card: var(--em-task-card-running);
   background: var(--em-task-card-running);
 }
-.echo-library-card.em-task-card[role="button"]:hover:not(.is-unavailable),
-.echo-library-card.em-task-card.active[role="button"]:hover:not(.is-unavailable) {
-  background: color-mix(in srgb, var(--em-muted) 22%, var(--card));
-  box-shadow: 0 14px 34px rgba(0, 0, 0, .14);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .echo-library-card.em-task-card[role="button"]:hover:not(.is-unavailable),
+  .echo-library-card.em-task-card.active[role="button"]:hover:not(.is-unavailable) {
+    background: color-mix(in srgb, var(--em-muted) 22%, var(--card));
+    box-shadow: 0 14px 34px rgba(0, 0, 0, .14);
+    transform: translateY(-1px);
+  }
 }
 .em-task-list--reordering { touch-action: none; }
 .em-task-card.dragging { opacity: .58; cursor: grabbing; }
@@ -292,6 +294,7 @@ html[data-theme="light"] .em-toast {
   height: 0;
   overflow: hidden;
   opacity: 0;
+  contain: layout paint;
   transition: height 220ms var(--ease-out), margin-top 220ms var(--ease-out), opacity 180ms var(--ease-out);
 }
 .em-task-details::before {
@@ -808,13 +811,13 @@ html[data-theme="light"] .echo-button.em-float-action.echo-button--switch {
 
 @media (max-width: 900px) {
   .em-settings-panel { grid-column: 1 / -1; }
-  .em-floating-actions { bottom: max(20px, env(safe-area-inset-bottom)); width: 52px; }
+  .em-floating-actions { width: 52px; }
   .em-floating-actions--left, .em-floating-actions--right {
-    top: max(28px, env(safe-area-inset-top));
+    top: max(32px, env(safe-area-inset-top));
     bottom: auto;
   }
-  .em-floating-actions--left { right: auto; left: max(20px, env(safe-area-inset-left)); }
-  .em-floating-actions--right { right: max(20px, env(safe-area-inset-right)); left: auto; }
+  .em-floating-actions--left { left: max(32px, env(safe-area-inset-left)); }
+  .em-floating-actions--right { right: max(32px, env(safe-area-inset-right)); }
   .echo-button.em-float-action { width: 52px; min-width: 52px; height: 52px; min-height: 52px; }
   .em-task-actions { gap: 12px; }
   .echo-button.em-task-action, .echo-button.em-task-action.echo-button--custom { width: 52px; min-width: 52px; height: 52px; min-height: 52px; }
@@ -822,10 +825,15 @@ html[data-theme="light"] .echo-button.em-float-action.echo-button--switch {
     position: fixed;
     top: auto;
     right: auto;
-    bottom: max(20px, env(safe-area-inset-bottom));
-    left: max(20px, env(safe-area-inset-left));
+    bottom: max(32px, env(safe-area-inset-bottom));
+    left: max(32px, env(safe-area-inset-left));
     z-index: 42;
     transform: none;
+  }
+  .em-toast-stack {
+    left: max(32px, env(safe-area-inset-left));
+    bottom: calc(max(32px, env(safe-area-inset-bottom)) + 52px + 28px);
+    max-width: calc(100vw - max(32px, env(safe-area-inset-left)) - max(32px, env(safe-area-inset-right)));
   }
   #em-add-action { position: static; }
 }
@@ -861,7 +869,6 @@ html[data-theme="light"] .echo-button.em-float-action.echo-button--switch {
   .em-account-row { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .em-account-row #em-logout-action { width: 100%; }
   .em-settings-action { height: 48px; }
-  .em-toast-stack { right: 16px; bottom: max(88px, calc(env(safe-area-inset-bottom) + 68px)); left: 16px; max-width: none; }
   .echo-library-card.em-task-card, .echo-library-card.em-task-card.active {
     grid-template-columns: minmax(0, 1fr);
     column-gap: 0;
@@ -892,6 +899,48 @@ html[data-theme="light"] .echo-button.em-float-action.echo-button--switch {
   }
   .em-task-actions.echo-modal__footer > .echo-button.em-task-action .echo-button__label { display: none; }
   .echo-button.em-task-action, .echo-button.em-task-action.echo-button--custom { width: 48px; min-width: 48px; height: 48px; min-height: 48px; }
+}
+
+@media (max-width: 700px) and (orientation: portrait) {
+  .em-task-list:not(.em-task-list--empty) {
+    margin-top: calc(max(32px, env(safe-area-inset-top)) + 77px);
+  }
+  .echo-library-card.em-task-card:not(.is-expanded) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    min-height: 100px;
+  }
+  .em-task-card:not(.is-expanded) .echo-library-card__main { gap: clamp(12px, 5vw, 20px); }
+  .em-task-card:not(.is-expanded) .echo-library-card__title { row-gap: 8px; }
+  .em-task-card:not(.is-expanded) .echo-library-card__name {
+    display: block;
+    width: 100%;
+    overflow: hidden;
+    font-size: 17px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .em-task-card:not(.is-expanded) .echo-library-card__name::before {
+    padding-inline: 4px;
+    border-radius: 6px;
+    font-size: 15px;
+  }
+  .em-task-card:not(.is-expanded) .em-status { gap: 8px; font-size: 14px; }
+  .em-task-card:not(.is-expanded) .em-status::before { width: 8px; height: 8px; }
+  .em-task-card:not(.is-expanded) :is(.echo-library-card__path, .echo-library-card__badge, .em-task-action--edit, .em-task-action--open) {
+    display: none;
+  }
+  .em-task-card:not(.is-expanded) .em-task-actions { grid-template-columns: 52px; }
+  .em-task-card:not(.is-expanded) .em-task-actions > .echo-button.em-task-action {
+    width: 52px;
+    height: 52px;
+    padding: 0;
+  }
+  .em-task-card.em-task-card--transitioning {
+    align-content: start;
+    overflow: hidden;
+    overflow-anchor: none;
+  }
 }
 
 @media (max-width: 360px) {

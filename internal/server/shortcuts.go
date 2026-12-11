@@ -29,11 +29,18 @@ type shortcut struct {
 }
 
 type shortcutRun struct {
-	Status    string   `json:"status"`
-	Completed int      `json:"completed"`
-	Total     int      `json:"total"`
-	Messages  []string `json:"messages"`
-	OpenIDs   []string `json:"openIds"`
+	Status    string             `json:"status"`
+	Completed int                `json:"completed"`
+	Total     int                `json:"total"`
+	Messages  []string           `json:"messages"`
+	OpenIDs   []string           `json:"openIds"`
+	OpenPages []shortcutOpenPage `json:"openPages,omitempty"`
+}
+
+type shortcutOpenPage struct {
+	Name string `json:"name"`
+	Host string `json:"host,omitempty"`
+	Port int    `json:"port"`
 }
 
 type shortcutStore struct {
@@ -375,7 +382,7 @@ func (s *shortcutStore) execute(item shortcut) {
 		}
 		instance, ok := s.manager.instanceByID(step.InstanceID)
 		message := ""
-		openID := ""
+		var openPage *shortcutOpenPage
 		var err error
 		if !ok {
 			err = errors.New(uiText("backend.shortcuts.message014"))
@@ -420,7 +427,19 @@ func (s *shortcutStore) execute(item shortcut) {
 					if instance.Status != statusRunning {
 						err = errors.New(uiText("backend.shortcuts.message022"))
 					} else {
-						openID = instance.ID
+						port := instance.ActualPort
+						if port == 0 {
+							port = instance.ConfiguredPort
+						}
+						host := ""
+						if instance.DeviceID != "" {
+							host = s.manager.publicInstance(instance).DeviceAddress
+							if host == "" {
+								err = errors.New(uiText("instance.openPageUnavailable"))
+								break
+							}
+						}
+						openPage = &shortcutOpenPage{Name: instance.Name, Host: host, Port: port}
 					}
 				}
 			}
@@ -444,8 +463,9 @@ func (s *shortcutStore) execute(item shortcut) {
 		run := s.runs[item.ID]
 		run.Completed = i + 1
 		run.Messages = append(run.Messages, message)
-		if openID != "" {
-			run.OpenIDs = append(run.OpenIDs, openID)
+		if openPage != nil {
+			run.OpenIDs = append(run.OpenIDs, instance.ID)
+			run.OpenPages = append(run.OpenPages, *openPage)
 		}
 		s.runs[item.ID] = run
 		s.mu.Unlock()

@@ -62,16 +62,27 @@ function persistSettingsPanelState() {
 
 const state = { instances: [], signature: "", devices: [], deviceSignature: "", connectingDeviceIds: new Set(), probingInstanceIds: new Set(), activeId: "", expandedInstanceIds: new Set(), pendingActions: new Map(), runtimeTimer: null, currentView: 0, theme: SETTINGS_CONFIG.defaults.theme, accentColor: loadAccentPreference(), startTimeoutSeconds: DEFAULT_START_TIMEOUT_SECONDS, savedStartTimeoutSeconds: DEFAULT_START_TIMEOUT_SECONDS, currentUser: "", modal: null, deleteModal: null, stopConfirmModal: null, logoutModal: null, managerShutdownModal: null, cropModal: null, cropCleanup: null, deviceModal: null, deviceDeleteModal: null, iconSources: new Map(), preferences: loadManagerPreferences(), settingsPanels: loadSettingsPanelState(), refreshing: false, draggingInstanceId: "", touchReorder: null, suppressCardClick: false };
 const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+const portraitTaskCards = window.matchMedia("(max-width: 700px) and (orientation: portrait)");
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-function showFeedback(message, kind = "info") {
+function showFeedback(message, kind = "info", link = null) {
   if (!message) return;
   const toast = document.createElement("div");
   toast.className = "toast em-toast";
   toast.dataset.kind = kind;
   toast.textContent = message;
+  if (link) {
+    const anchor = document.createElement("a");
+    anchor.href = link;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.textContent = t("common.openPage");
+    anchor.addEventListener("click", () => window.setTimeout(() => toast.remove(), 0));
+    toast.append(anchor);
+  }
   feedback.append(toast);
   window.requestAnimationFrame(() => toast.classList.add("show"));
-  const duration = kind === "error" ? 4200 : kind === "success" ? 2800 : 2200;
+  const duration = link ? 15000 : kind === "error" ? 4200 : kind === "success" ? 2800 : 2200;
   window.setTimeout(() => {
     toast.classList.remove("show");
     window.setTimeout(() => toast.remove(), 220);
@@ -296,6 +307,53 @@ function toggleInstanceDetails(card, instance, expanded) {
   });
 }
 
+function transitionPortraitCard(card, instance, expanded) {
+  const main = $(".echo-library-card__main", card);
+  const action = $(".em-task-action", card);
+  const moving = [main, action];
+  const firstHeight = card.getBoundingClientRect().height;
+  const firstPositions = moving.map((element) => element.getBoundingClientRect());
+  for (const animation of card.getAnimations({ subtree: true })) {
+    if (animation.id === "task-disclosure") animation.cancel();
+  }
+  card.classList.toggle("is-expanded", expanded);
+  $(".em-task-details", card)?.remove();
+  if (expanded) {
+    const details = createInstanceDetails(instance);
+    installDetailsLifecycle(details, instance.id);
+    details.classList.add("is-expanded");
+    details.setAttribute("aria-hidden", "false");
+    details.inert = false;
+    Object.assign(details.style, { height: "auto", opacity: "1" });
+    card.append(details);
+  }
+  card.classList.remove("em-task-card--transitioning");
+  if (reducedMotion.matches) return Promise.resolve();
+
+  const lastHeight = card.offsetHeight;
+  const lastPositions = moving.map((element) => element.getBoundingClientRect());
+  const options = { id: "task-disclosure", duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" };
+  card.classList.add("em-task-card--transitioning");
+  const height = card.animate([{ height: `${firstHeight}px` }, { height: `${lastHeight}px` }], options);
+  moving.forEach((element, index) => {
+    const first = firstPositions[index];
+    const last = lastPositions[index];
+    element.animate([
+      { transform: `translate(${first.left - last.left}px, ${first.top - last.top}px)` },
+      { transform: "translate(0, 0)" },
+    ], options);
+  });
+  if (expanded) {
+    card.querySelectorAll(".echo-library-card__path, .em-task-action--edit, .em-task-action--open, .em-task-details").forEach((element) => {
+      element.animate([{ opacity: 0 }, { opacity: getComputedStyle(element).opacity }], options);
+    });
+  }
+  return height.finished.then(() => {
+    card.classList.remove("em-task-card--transitioning");
+    if (card.isConnected) renderInstances(state.instances);
+  }, () => {});
+}
+
 function updateExpandedRuntimes() {
   taskList.querySelectorAll(".em-task-details.is-expanded:not(.is-closing) [data-runtime-started-at]").forEach((metric) => {
     const value = metric.querySelector(".echo-metric__value");
@@ -313,17 +371,21 @@ function syncRuntimeTimer() {
   }
 }
 
-function openInstancePage(instance) {
-  const remote = instance.deviceId && instance.deviceId !== "local";
-  const rawHost = remote ? instance.deviceAddress : (window.location.hostname || "127.0.0.1");
-  if (!rawHost) {
-    showFeedback(t("instance.openPageUnavailable"), "error");
-    return;
-  }
+function instancePageURL(rawHost, port) {
   const normalizedHost = String(rawHost).trim().replace(/^\[|\]$/g, "");
   const host = normalizedHost.includes(":") ? `[${normalizedHost}]` : normalizedHost;
   const protocol = window.location.protocol === "https:" ? "https:" : "http:";
-  window.open(`${protocol}//${host}:${instance.actualPort || instance.configuredPort}`, "_blank", "noopener,noreferrer");
+  return `${protocol}//${host}:${port}`;
+}
+
+function openInstancePage(instance) {
+  const remote = instance.deviceId && instance.deviceId !== "local";
+  const host = remote ? instance.deviceAddress : window.location.hostname;
+  if (!host) {
+    showFeedback(t("instance.openPageUnavailable"), "error");
+    return;
+  }
+  window.open(instancePageURL(host, instance.actualPort || instance.configuredPort), "_blank", "noopener,noreferrer");
 }
 
 function beginTaskReorder(instanceID, card) {
@@ -445,7 +507,7 @@ function renderInstances(instances) {
     state.signature = "";
     return;
   }
-  if (signature === state.signature) return;
+  if (signature === state.signature || $(".em-task-card--transitioning", taskList)) return;
   state.signature = signature;
   taskList.replaceChildren();
   if (!instances.length) {
@@ -509,11 +571,22 @@ function renderInstances(instances) {
         const expanded = !state.expandedInstanceIds.has(instance.id);
         if (expanded) state.expandedInstanceIds.add(instance.id);
         else state.expandedInstanceIds.delete(instance.id);
-        card.classList.toggle("is-expanded", expanded);
         card.setAttribute("aria-expanded", String(expanded));
-        toggleInstanceDetails(card, instance, expanded);
+        if (portraitTaskCards.matches) {
+          const transition = transitionPortraitCard(card, instance, expanded);
+          if (expanded && instance.deviceId && instance.deviceId !== "local") {
+            void transition.then(() => {
+              if (card.isConnected && card.getAttribute("aria-expanded") === "true" && !card.classList.contains("em-task-card--transitioning")) {
+                void refreshInstanceOnDemand(instance);
+              }
+            });
+          }
+        } else {
+          card.classList.toggle("is-expanded", expanded);
+          toggleInstanceDetails(card, instance, expanded);
+          if (instance.deviceId && instance.deviceId !== "local") void refreshInstanceOnDemand(instance);
+        }
         syncRuntimeTimer();
-        if (instance.deviceId && instance.deviceId !== "local") void refreshInstanceOnDemand(instance);
       },
     });
     card.classList.add("em-task-card");
@@ -1765,6 +1838,7 @@ $(".em-mode-switch").replaceWith(tabs);
 
 let shortcutItems = [];
 let shortcutRuns = {};
+const activeShortcutRuns = new Set();
 let shortcutModal = null;
 let shortcutPoll = 0;
 let shortcutDrag = null;
@@ -1886,7 +1960,7 @@ function shortcutDialog(options) {
 }
 
 function requestShortcutRun(item) {
-  if (shortcutRuns[item.id]?.status === "running") return;
+  if (activeShortcutRuns.has(item.id) || shortcutRuns[item.id]?.status === "running") return;
   if (!state.preferences.confirmShortcut) { void runShortcut(item); return; }
   const content = document.createElement("div");
   content.className = "em-form-content";
@@ -1907,40 +1981,40 @@ function requestShortcutRun(item) {
 }
 
 async function runShortcut(item) {
-  // Reserve browser windows during the user gesture; asynchronous callbacks cannot reliably open them.
-  const pages = new Map();
-  for (const step of item.steps.filter((step) => step.action === "open")) {
-    if (!pages.has(step.instanceId)) {
-      const page = window.open("about:blank", "_blank");
-      if (page) page.opener = null;
-      pages.set(step.instanceId, page);
-    }
-  }
+  activeShortcutRuns.add(item.id);
   try {
     await api(`/api/shortcuts/${item.id}/run`, { method: "POST" });
     shortcutRuns[item.id] = { status: "running", completed: 0, total: item.steps.length };
     renderShortcuts();
-    const poll = async () => {
+    let opened = 0;
+    for (;;) {
       const response = await api("/api/shortcuts");
       shortcutItems = response.shortcuts || []; shortcutRuns = response.runs || {};
       if (!shortcutDrag) renderShortcuts();
       const result = shortcutRuns[item.id];
-      if (result?.status === "running") { window.setTimeout(() => void poll().catch(failed), 700); return; }
-      await loadInstances(true);
-      for (const [id, page] of pages) {
-        if (!page) continue;
-        const instance = state.instances.find((candidate) => candidate.id === id);
-        if (!result?.openIds?.includes(id) || !instance) { page.close(); continue; }
-        const host = instance.deviceId && instance.deviceId !== "local" ? instance.deviceAddress : location.hostname;
-        if (!host) { page.close(); continue; }
-        const normalized = host.replace(/^\[|\]$/g, "");
-        page.location = `${location.protocol}//${normalized.includes(":") ? `[${normalized}]` : normalized}:${instance.actualPort || instance.configuredPort}`;
+      if (!result) throw new Error(t("shortcut.runMissing"));
+      const openPages = result.openPages || [];
+      for (const { name, host, port } of openPages.slice(opened)) {
+        const url = instancePageURL(host || location.hostname, port);
+        const page = window.open(url, "_blank");
+        if (page) page.opener = null;
+        else showFeedback(t("shortcut.pageReady", { name }), "info", url);
       }
-      showFeedback(result?.status === "failed" ? result.messages.at(-1) : t("shortcut.completed", { name: item.name }), result?.status === "failed" ? "error" : "success");
-    };
-    await poll();
-  } catch (error) { failed(error); }
-  function failed(error) { for (const page of pages.values()) page?.close(); showFeedback(t("shortcut.statusReadFailed", { error: error.message }), "error"); }
+      opened = openPages.length;
+      if (result.status !== "running") {
+        void loadInstances(true);
+        const failed = result.status === "failed";
+        showFeedback(failed ? result.messages.at(-1) : t("shortcut.completed", { name: item.name }), failed ? "error" : "success");
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 700));
+    }
+  } catch (error) {
+    showFeedback(t("shortcut.statusReadFailed", { error: error.message }), "error");
+    void refreshShortcuts();
+  } finally {
+    activeShortcutRuns.delete(item.id);
+  }
 }
 
 function openShortcutEditor(item = null) {
