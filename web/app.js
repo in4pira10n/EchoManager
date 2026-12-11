@@ -146,6 +146,12 @@ function statusLabel(status) {
   })[status] || t("common.unknownStatus");
 }
 
+function instanceDisplayStatus(instance) {
+  return instance.deviceId && state.devices.find((device) => device.id === instance.deviceId)?.status === "offline"
+    ? "unavailable"
+    : instance.status;
+}
+
 function cardActions(instance) {
   const actions = document.createElement("div");
   actions.className = "em-task-actions echo-modal__footer";
@@ -155,6 +161,9 @@ function cardActions(instance) {
   const isActive = processOwned || ["starting", "running", "stopping"].includes(instance.status)
     || (isRemoteInstance && instance.status === "exception");
   const action = isActive ? "stop" : "start";
+  const isOneShot = instance.taskType === "oneShot";
+  if (isOneShot) actions.classList.add("em-task-actions--one-shot");
+  const offline = Boolean(instance.deviceId && state.devices.find((device) => device.id === instance.deviceId)?.status === "offline");
   const actionBusy = state.pendingActions.get(instance.id) === action
     || instance.status === "stopping"
     || (instance.status === "starting" && !processOwned);
@@ -164,19 +173,19 @@ function cardActions(instance) {
       label: action === "stop" ? t("common.stop") : t("common.start"),
       color: action === "stop" ? "red" : "blue",
       className: `em-task-action em-task-action--${action}`,
-      disabled: actionBusy || (action === "start" ? instance.status === "unavailable" : !processOwned && !remoteMayBeAdopted),
+      disabled: offline || actionBusy || (action === "start" ? instance.status === "unavailable" : !processOwned && !remoteMayBeAdopted),
       onClick: (event) => runAction(instance, action, event),
     }),
     makeIconButton({
       icon: "pencil", label: t("common.edit"), color: "green", className: "em-task-action em-task-action--edit",
-      disabled: isActive || processOwned,
+      disabled: !offline && (isActive || processOwned),
       onClick: () => openInstanceEditor(instance),
     }),
-    makeIconButton({
+    ...(!isOneShot ? [makeIconButton({
       icon: "arrow.turn.up.right", label: t("common.openPage"), color: "gray", className: "em-task-action em-task-action--open",
-      disabled: instance.status !== "running",
+      disabled: offline || instance.status !== "running",
       onClick: () => openInstancePage(instance),
-    }),
+    })] : []),
   );
   return actions;
 }
@@ -202,22 +211,18 @@ function createInstanceDetails(instance) {
   const metrics = document.createElement("div");
   metrics.className = "em-task-details-grid";
   const running = instance.pid > 0;
-  const runtime = createEchoMetric({
-    icon: "clock",
-    label: t("instance.runtime"),
-    value: running ? formatRuntime(instance.startedAt) : t("common.notRunning"),
-  });
+  const runtime = createEchoMetric({ icon: instance.taskType === "oneShot" ? "arrow.counterclockwise" : "clock", label: instance.taskType === "oneShot" ? t("instance.runCount") : t("instance.runtime"), value: instance.taskType === "oneShot" ? String(instance.runCount || 0) : running ? formatRuntime(instance.startedAt) : t("common.notRunning") });
   if (running && instance.startedAt) runtime.dataset.runtimeStartedAt = instance.startedAt;
 
-  metrics.append(
-    createEchoMetric({ icon: "waveform.path.ecg", label: t("instance.state"), value: statusLabel(instance.status) }),
-    runtime,
-    createEchoMetric({ icon: "number", label: t("instance.pid"), value: instance.pid ? t("instance.pidValue", { pid: instance.pid }) : t("common.notAssigned") }),
-    createEchoMetric({ icon: "network", label: t("instance.port"), value: t("common.portValue", { port: instance.actualPort || instance.configuredPort }) }),
-  );
+  const parameter = instance.taskType === "oneShot" ? (() => { const metric = document.createElement("label"); metric.className = "em-one-shot-parameter"; const input = document.createElement("input"); input.type = "text"; input.value = instance.executionTarget || ""; input.placeholder = t("instance.parametersPlaceholder"); input.setAttribute("aria-label", t("instance.parameters")); input.addEventListener("click", (event) => event.stopPropagation()); input.addEventListener("change", async () => { const payload = { ...instance, executionTarget: input.value }; for (const key of ["status", "pid", "actualPort", "startedAt", "lastExitCode", "error"]) delete payload[key]; try { await api(`/api/instances/${instance.id}`, { method: "PUT", body: JSON.stringify(payload) }); await loadInstances(true); } catch (error) { showFeedback(error.message, "error"); input.value = instance.executionTarget || ""; } }); metric.append(input); return metric; })() : null;
+  metrics.append(createEchoMetric({ icon: "waveform.path.ecg", label: t("instance.state"), value: statusLabel(instanceDisplayStatus(instance)) }), runtime);
+  if (instance.taskType !== "oneShot") metrics.append(createEchoMetric({ icon: "number", label: t("instance.pid"), value: instance.pid ? t("instance.pidValue", { pid: instance.pid }) : t("common.notAssigned") }), createEchoMetric({ icon: "network", label: t("instance.port"), value: t("common.portValue", { port: instance.actualPort || instance.configuredPort }) }));
+  if (parameter) details.append(parameter);
   details.append(metrics);
+  if (instance.taskType === "oneShot") details.classList.add("em-task-details--one-shot");
 
-  if (instance.error && ["exception", "unavailable"].includes(instance.status)) {
+  const offlineDevice = Boolean(instance.deviceId && state.devices.find((device) => device.id === instance.deviceId)?.status === "offline");
+  if (!offlineDevice && instance.error && ["exception", "unavailable"].includes(instance.status)) {
     const error = document.createElement("section");
     error.className = "em-task-error";
     const message = document.createElement("div");
@@ -537,11 +542,11 @@ function renderInstances(instances) {
       logo: "/static/assets/task-compass.png",
       icon: "app.badge",
       title: instance.name,
-      addition: `${instance.deviceName || t("common.local")} · ${instance.executablePath}`,
+      addition: instance.description || `${instance.deviceName || t("common.local")} · ${instance.executablePath}`,
       attachment: [],
       content: [() => cardActions(instance)],
       active: state.activeId === instance.id,
-      available: instance.status !== "unavailable",
+      available: true,
       draggable: true,
       onDragStart: (event, draggedCard) => {
         if (event.target.closest("button, input, .echo-library-card__logo, .em-task-details")) {
@@ -590,7 +595,11 @@ function renderInstances(instances) {
       },
     });
     card.classList.add("em-task-card");
-    const cardState = instance.status === "running"
+    if (instance.taskType === "oneShot") card.classList.add("em-task-card--one-shot");
+    const offline = Boolean(instance.deviceId && state.devices.find((device) => device.id === instance.deviceId)?.status === "offline");
+    if (offline) card.classList.add("em-task-card--device-offline");
+    const cardState = offline || instance.status === "unavailable" ? "stopped"
+      : instance.status === "running"
       ? "running"
       : ["starting", "stopping"].includes(instance.status) ? "starting" : "stopped";
     card.classList.add(`em-task-card--${cardState}`);
@@ -611,10 +620,12 @@ function renderInstances(instances) {
       card.append(details);
     }
     const connecting = state.probingInstanceIds.has(instance.id);
-    const visibleStatus = connecting ? t("status.connecting") : statusLabel(instance.status);
-    card.setAttribute("aria-label", t("instance.aria", { name: instance.name, status: visibleStatus, port: instance.configuredPort, path: instance.executablePath }));
-    card.querySelector(".echo-library-card__name")?.setAttribute("data-port", String(instance.configuredPort));
-    card.querySelector(".echo-library-card__name")?.insertAdjacentHTML("afterend", `<span class="em-status em-status--${connecting ? "connecting" : escapeAttribute(instance.status)}">${escapeHTML(visibleStatus)}</span>`);
+    const visibleStatus = connecting ? t("status.connecting") : statusLabel(instanceDisplayStatus(instance));
+    card.setAttribute("aria-label", instance.taskType === "oneShot"
+      ? `${instance.name}，${visibleStatus}，${instance.executablePath}`
+      : t("instance.aria", { name: instance.name, status: visibleStatus, port: instance.configuredPort, path: instance.executablePath }));
+    card.querySelector(".echo-library-card__name")?.setAttribute("data-port", instance.taskType === "oneShot" ? "" : String(instance.configuredPort));
+    card.querySelector(".echo-library-card__name")?.insertAdjacentHTML("afterend", `<span class="em-status em-status--${connecting ? "connecting" : escapeAttribute(instanceDisplayStatus(instance))}">${escapeHTML(visibleStatus)}</span>`);
     loadTaskIcon(instance).then((iconURL) => {
       if (!iconURL || !card.isConnected) return;
       const image = card.querySelector(".echo-library-card__logo img");
@@ -1391,12 +1402,12 @@ function createDeviceCard(device) {
   card.className = "em-network-device";
   if (device.id === "local") card.classList.add("em-network-device--local");
   card.dataset.deviceId = device.id;
-  card.title = device.error || (device.id === "local" ? t("instance.deviceTitleLocal") : t("instance.deviceTitleEdit"));
+  card.title = device.error || t("instance.deviceTitleEdit");
 
   const icon = document.createElement("span");
   icon.className = "em-network-device-icon";
   const image = document.createElement("img");
-  const iconName = deviceIconName(device);
+  const iconName = device.icon || deviceIconName(device);
   image.className = "em-symbol-on-color";
   image.src = resolveEchoIcon(iconName);
   if (iconName === "macmini.gen3.fill") {
@@ -1409,18 +1420,12 @@ function createDeviceCard(device) {
 
   const name = document.createElement("strong");
   name.textContent = device.id === "local" ? t("common.localSuffix", { name: device.name || t("common.local") }) : device.name;
-  const endpoint = document.createElement("small");
-  endpoint.textContent = formatDeviceEndpoint(device);
   const meta = document.createElement("small");
   meta.className = "em-network-device-meta";
   const deviceStatus = state.connectingDeviceIds.has(device.id) ? t("status.connecting") : deviceStatusLabel(device.status);
   meta.textContent = `${t("common.serviceCount", { count: device.instanceCount || 0 })} · ${deviceStatus}`;
-  card.append(icon, name, endpoint, meta);
+  card.append(icon, name, meta);
   card.addEventListener("click", () => {
-    if (device.id === "local") {
-      showFeedback(t("instance.localDeviceInfo"), "info");
-      return;
-    }
     openDeviceEditor(device);
   });
   return card;
@@ -1449,7 +1454,13 @@ async function refreshDevices(silent = false) {
   try {
     const response = await api("/api/devices");
     state.devices = response.devices || [];
+    const deviceNames = new Map(state.devices.map((device) => [device.id, device.name]));
+    state.instances = state.instances.map((instance) => ({
+      ...instance,
+      deviceName: deviceNames.get(instance.deviceId || "local") || instance.deviceName,
+    }));
     renderDevices(state.devices);
+    renderInstances(state.instances);
     return true;
   } catch (error) {
     if (!silent) showFeedback(error.message, "error");
@@ -1505,7 +1516,7 @@ function deviceOptions() {
   const devices = state.devices.length ? state.devices : [{ id: "local", name: t("common.local"), platform: "unix", transport: "local" }];
   return devices.map((device) => ({
     value: device.id,
-    label: device.id === "local" ? t("common.localSuffix", { name: device.name || t("common.local") }) : t("device.remoteLabel", { name: device.name, address: device.address }),
+    label: device.id === "local" ? t("common.localSuffix", { name: device.name || t("common.local") }) : device.name,
   }));
 }
 
@@ -1579,9 +1590,9 @@ function openDeviceDeleteConfirmation(device) {
 }
 
 function openDeviceEditor(device = null) {
-  if (device?.id === "local") return;
   state.deviceModal?.echoModal?.destroy();
   const editing = Boolean(device);
+  const localDevice = device?.id === "local";
   const values = {
     name: device?.name || "",
     address: device?.address || "",
@@ -1591,6 +1602,7 @@ function openDeviceEditor(device = null) {
     username: device?.username || "",
     authType: device?.authType === "key" ? "key" : "password",
     keyPath: device?.keyPath || "",
+    icon: device?.icon || "",
   };
   const controls = {};
   const content = document.createElement("div");
@@ -1598,6 +1610,7 @@ function openDeviceEditor(device = null) {
   const connectionFields = document.createElement("div");
   connectionFields.className = "em-form-grid";
   controls.name = field({ label: t("device.name"), name: "name", placeholder: t("device.namePlaceholder"), required: true, value: values.name });
+  controls.icon = field({ label: t("device.avatarSymbol"), name: "icon", value: values.icon });
   controls.address = field({ label: t("device.address"), name: "address", placeholder: t("device.addressPlaceholder"), required: true, value: values.address });
   controls.platform = selectField({ label: t("device.platform"), name: "platform", value: values.platform, options: [{ value: "unix", label: t("device.macLinux") }, { value: "windows", label: t("device.windows") }] });
   controls.transport = selectField({ label: t("device.transport"), name: "transport", value: values.transport, options: [{ value: "ssh", label: t("device.ssh") }, { value: "winrm", label: t("device.winrm") }] });
@@ -1607,7 +1620,10 @@ function openDeviceEditor(device = null) {
   controls.password = field({ label: t("device.password"), name: "password", type: "password", autocomplete: "new-password", hint: editing ? t("device.passwordHintEdit") : t("device.passwordHintNew") });
   controls.keyPath = field({ label: t("device.keyPath"), name: "keyPath", placeholder: t("device.keyPathPlaceholder"), value: values.keyPath, hint: t("device.keyPathHint") });
   controls.insecureTLS = checkboxControl(t("device.skipTLSLabel"), Boolean(device?.insecureTLS));
-  connectionFields.append(controls.name, controls.address, controls.platform, controls.transport, controls.port, controls.username, controls.authType, controls.password, controls.keyPath, controls.insecureTLS);
+  if (localDevice) {
+    connectionFields.append(controls.name, controls.address, controls.icon);
+    for (const control of [controls.platform, controls.transport, controls.port, controls.username, controls.authType, controls.password, controls.keyPath, controls.insecureTLS]) control.hidden = true;
+  } else connectionFields.append(controls.name, controls.address, controls.icon, controls.platform, controls.transport, controls.port, controls.username, controls.authType, controls.password, controls.keyPath, controls.insecureTLS);
   const testRow = document.createElement("div");
   testRow.className = "em-device-test-row";
   const testButton = document.createElement("button");
@@ -1622,13 +1638,17 @@ function openDeviceEditor(device = null) {
     void testDevice(device, testButton);
   });
   testRow.append(testButton);
-  content.append(connectionFields, testRow);
+  content.append(connectionFields);
+  if (!localDevice) content.append(testRow);
 
   const cancel = makeTextAction({ label: t("common.cancel"), icon: "xmark", color: "gray", onClick: () => state.deviceModal?.echoModal?.close() });
   const save = makeTextAction({ label: editing ? t("device.save") : t("device.add"), icon: "checkmark", color: "blue", onClick: () => saveDevice() });
   const actions = editing ? [cancel, save] : [cancel, save];
-  if (editing) {
+  if (editing && !localDevice) {
     actions.splice(1, 0, makeTextAction({ label: t("instance.deviceDeleteTitle"), icon: "trash", color: "red", onClick: () => openDeviceDeleteConfirmation(device) }));
+  }
+  if (localDevice) {
+    actions.splice(1, 0, makeTextAction({ label: t("instance.deviceDeleteTitle"), icon: "trash", color: "red", className: "em-device-delete-disabled", disabled: true, onClick: () => undefined }));
   }
   state.deviceModal = createEchoModal({
     id: "em-device-modal",
@@ -1644,6 +1664,7 @@ function openDeviceEditor(device = null) {
   state.deviceModal.echoModal.open();
 
   const syncConnectionFields = () => {
+    if (localDevice) return;
     const platform = controls.platform.echoField.input.value;
     const transport = controls.transport.echoField.input.value;
     const previousPort = controls.port.echoField.input.value;
@@ -1672,10 +1693,19 @@ function openDeviceEditor(device = null) {
 
   async function saveDevice() {
     try {
+      if (localDevice) {
+        save.disabled = true;
+        await api(`/api/devices/${device.id}`, { method: "PUT", body: JSON.stringify({ name: controls.name.echoField.input.value, address: controls.address.echoField.input.value, icon: controls.icon.echoField.input.value.trim() }) });
+        state.deviceModal.echoModal.close();
+        await refreshDevices(true);
+        showFeedback(t("device.saved"), "success");
+        return;
+      }
       const port = Number(controls.port.echoField.input.value);
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(t("device.invalidPort"));
       const payload = {
         name: controls.name.echoField.input.value,
+        icon: controls.icon.echoField.input.value.trim(),
         address: controls.address.echoField.input.value,
         platform: controls.platform.echoField.input.value,
         transport: controls.transport.echoField.input.value,
@@ -1731,12 +1761,17 @@ function openInstanceEditor(instance = null) {
   const basicFields = document.createElement("div");
   basicFields.className = "em-form-grid";
   controls.name = field({ label: t("editor.displayName"), name: "name", placeholder: t("editor.serviceNamePlaceholder"), required: true, value: values.name });
+  controls.type = selectField({ label: t("editor.taskType"), name: "taskType", value: instance?.taskType || "persistent", options: [{ value: "persistent", label: t("editor.persistentTask") }, { value: "oneShot", label: t("editor.oneShotTask") }] });
+  controls.description = field({ label: t("editor.description"), name: "description", value: instance?.description || "" });
   controls.device = selectField({ label: t("editor.device"), name: "deviceId", value: values.deviceId, options: deviceOptions(), hint: t("editor.deviceHint") });
   controls.path = field({ label: t("editor.path"), name: "executablePath", placeholder: t("editor.pathPlaceholder"), required: true, value: values.executablePath, hint: t("editor.pathHint") });
   controls.port = field({ label: t("instance.port"), name: "configuredPort", type: "number", value: values.configuredPort, attributes: { min: "1", max: "65535", inputmode: "numeric" } });
+  controls.target = field({ label: t("instance.parameters"), name: "executionTarget", value: instance?.executionTarget || "" });
   controls.args = field({ label: t("editor.arguments"), name: "arguments", value: values.arguments, hint: t("editor.argumentsHint") });
   controls.env = field({ label: t("editor.environment"), name: "environment", value: values.environment, hint: t("editor.environmentHint") });
-  basicFields.append(controls.name, controls.device, controls.path, controls.port);
+  basicFields.append(controls.name, controls.type, controls.description, controls.device, controls.path, controls.port, controls.target);
+  const syncTaskType = () => { const oneShot = controls.type.echoField.input.value === "oneShot"; controls.port.hidden = oneShot; controls.target.hidden = !oneShot; };
+  controls.type.echoField.input.addEventListener("change", syncTaskType); syncTaskType();
   const advanced = document.createElement("details");
   advanced.className = "em-advanced-settings";
   advanced.innerHTML = '<summary><span></span><img class="em-symbol" alt="" aria-hidden="true"></summary>';
@@ -1793,12 +1828,16 @@ function openInstanceEditor(instance = null) {
   async function saveInstance() {
     try {
       const port = Number(controls.port.echoField.input.value);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(t("error.invalidPort"));
+      const taskType = controls.type.echoField.input.value;
+      if (taskType !== "oneShot" && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error(t("error.invalidPort"));
       const payload = {
         name: controls.name.echoField.input.value,
+        taskType,
+        description: controls.description.echoField.input.value,
+        executionTarget: controls.target.echoField.input.value,
         deviceId: controls.device.echoField.input.value === "local" ? "" : controls.device.echoField.input.value,
         executablePath: controls.path.echoField.input.value,
-        configuredPort: port,
+        configuredPort: taskType === "oneShot" ? 0 : port,
         arguments: parseArguments(controls.args.echoField.input.value),
         environment: parseEnvironment(controls.env.echoField.input.value),
       };
@@ -1818,8 +1857,8 @@ function openInstanceEditor(instance = null) {
   }
 }
 
-function makeTextAction({ label, icon, color, className = "", onClick }) {
-  return createEchoButton({ label, icon, color, className, ariaLabel: label, onClick });
+function makeTextAction({ label, icon, color, className = "", disabled = false, onClick }) {
+  return createEchoButton({ label, icon, color, className, disabled, ariaLabel: label, onClick });
 }
 
 const tabs = createEchoTabs({
@@ -1830,6 +1869,7 @@ const tabs = createEchoTabs({
   items: [
     { icon: "waveform.path.ecg", iconActive: "waveform.path.ecg", ariaLabel: t("navigation.instances"), title: t("navigation.instances") },
     { icon: "bolt.fill", iconActive: "bolt.fill", ariaLabel: t("navigation.shortcuts"), title: t("navigation.shortcuts") },
+    { icon: "timer", iconActive: "timer", ariaLabel: t("automation.title"), title: t("automation.title") },
     { icon: "gear", iconActive: "gear", ariaLabel: t("navigation.settings"), title: t("navigation.settings") },
   ],
   onChange: (index) => setView(index),
@@ -1843,6 +1883,8 @@ let shortcutModal = null;
 let shortcutPoll = 0;
 let shortcutDrag = null;
 let shortcutSuppressUntil = 0;
+let automationItems = [];
+let automationPoll = 0;
 
 function shortcutGradient(color) {
   return `linear-gradient(145deg, color-mix(in oklch, ${color} 90%, white), color-mix(in oklch, ${color} 68%, black))`;
@@ -1893,6 +1935,7 @@ function renderShortcuts() {
     const status = document.createElement("span");
     status.className = "em-shortcut-status";
     status.textContent = run?.status === "running" ? t("shortcut.running", { completed: run.completed, total: run.total }) : run?.status === "failed" ? t("shortcut.failedRetry") : "";
+    card.classList.toggle("em-shortcut-card--no-status", !status.textContent);
     card.setAttribute("aria-busy", String(run?.status === "running"));
     card.append(icon, edit, title, status);
     card.addEventListener("click", () => { if (Date.now() > shortcutSuppressUntil && !shortcutDrag) requestShortcutRun(item); });
@@ -1922,6 +1965,146 @@ function renderShortcuts() {
     card.addEventListener("touchcancel", release);
     list.append(card);
   }
+}
+
+async function refreshAutomations() {
+  try {
+    const response = await api("/api/automations");
+    automationItems = response.automations || [];
+    renderAutomations();
+    window.clearTimeout(automationPoll);
+    if (state.currentView === 2) automationPoll = window.setTimeout(() => void refreshAutomations(), 10000);
+    return true;
+  } catch (error) { showFeedback(error.message, "error"); return false; }
+}
+
+function automationTriggerSummary(item) {
+  const trigger = item.trigger;
+  if (trigger.type === "event") {
+    const name = state.instances.find((instance) => instance.id === trigger.instanceId)?.name || t("automation.deletedTask");
+    return t(`automation.event_${trigger.event}`, { name });
+  }
+  if (trigger.type === "once") return t("automation.onceAt", { at: new Date(trigger.at).toLocaleString() });
+  if (trigger.type === "daily") return t("automation.dailyAt", { at: trigger.at });
+  const unit = t(`automation.unit_${trigger.unit}`);
+  return t("automation.every", { count: trigger.every, unit });
+}
+
+function localDateTimeValue(value) {
+  const date = new Date(value);
+  const pad = (number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function renderAutomations() {
+  const list = $("#em-automation-list");
+  list.replaceChildren();
+  list.classList.toggle("em-shortcut-list--empty", !automationItems.length);
+  if (!automationItems.length) {
+    list.append(createEmptyState(t("empty.automations"), t("empty.automationsHint")));
+    return;
+  }
+  for (const item of automationItems) {
+    const card = document.createElement("article");
+    card.className = `em-shortcut-card em-automation-card ${item.enabled ? "is-enabled" : "is-disabled"}`;
+    card.dataset.id = item.id;
+    card.style.background = shortcutGradient(item.color);
+    const icon = document.createElement("img"); icon.className = "em-symbol-on-color"; icon.src = resolveEchoIcon({ sfSymbol: item.icon }); icon.alt = "";
+    const title = document.createElement("h2"); title.textContent = item.name;
+    const edit = makeIconButton({ icon: "ellipsis", label: t("automation.editing", { name: item.name }), className: "em-shortcut-edit", onClick: (event) => { event.stopPropagation(); openAutomationEditor(item); } });
+    const status = document.createElement("span"); status.className = "em-shortcut-status";
+    const error = item.lastError ? ` · ${item.lastError}` : "";
+    const scheduleState = item.nextRun ? ` · ${t("automation.nextRun", { at: new Date(item.nextRun).toLocaleString() })}` : item.lastRun ? ` · ${t("automation.lastRun", { at: new Date(item.lastRun).toLocaleString() })}` : "";
+    status.textContent = `${automationTriggerSummary(item)}${scheduleState}${error}`;
+    card.classList.toggle("em-shortcut-card--no-status", !status.textContent);
+    card.append(icon, edit, title, status);
+    card.setAttribute("role", "button"); card.tabIndex = 0;
+    const toggle = async () => {
+      const payload = { ...item, enabled: !item.enabled };
+      try { await api(`/api/automations/${item.id}`, { method: "PUT", body: JSON.stringify(payload) }); await refreshAutomations(); }
+      catch (e) { showFeedback(e.message, "error"); }
+    };
+    card.addEventListener("click", toggle);
+    card.addEventListener("keydown", (event) => { if (event.target === card && ["Enter", " "].includes(event.key)) { event.preventDefault(); void toggle(); } });
+    list.append(card);
+  }
+}
+
+function openAutomationEditor(item = null) {
+  const content = document.createElement("div"); content.className = "em-form-content";
+  const name = field({ label: t("automation.name"), value: item?.name || "", required: true });
+  const basic = document.createElement("div"); basic.className = "em-form-grid";
+  const icon = field({ label: t("automation.icon"), value: item?.icon || "timer", placeholder: t("shortcut.iconPlaceholder") });
+  const color = field({ label: t("shortcut.color"), value: item?.color || "#8c7cf8" });
+  color.classList.add("em-shortcut-color-field");
+  const swatch = document.createElement("input"); swatch.type = "color"; swatch.className = "echo-modal__color-picker"; swatch.value = item?.color || "#8c7cf8";
+  swatch.addEventListener("input", () => { color.echoField.input.value = swatch.value; });
+  color.echoField.input.addEventListener("input", () => { if (/^#[0-9a-f]{6}$/i.test(color.echoField.input.value)) swatch.value = color.echoField.input.value; });
+  color.append(swatch); basic.append(icon, color);
+  const triggerType = selectField({ label: t("automation.trigger"), value: item?.trigger.type || "once", options: ["once", "daily", "interval", "event"].map((value) => ({ value, label: t(`automation.trigger_${value}`) })) });
+  const triggerFields = document.createElement("div"); triggerFields.className = "em-automation-trigger-fields";
+  const actions = document.createElement("div"); actions.className = "em-shortcut-steps em-automation-actions";
+  const rows = [];
+  const toolbar = document.createElement("div"); toolbar.className = "em-shortcut-step-toolbar";
+  const count = document.createElement("span"); count.className = "em-shortcut-step-count";
+  const add = makeIconButton({ icon: "plus", label: t("shortcut.addStep"), className: "em-shortcut-step-control", onClick: () => addAction() });
+  toolbar.append(count, add);
+  const values = item?.trigger || { type: "once", at: new Date(Date.now() + 3600000).toISOString().slice(0, 16) };
+  function buildTrigger() {
+    triggerFields.replaceChildren();
+    const type = triggerType.echoField.input.value;
+    if (type === "once") {
+      const at = field({ label: t("automation.dateTime"), value: values.type === "once" ? localDateTimeValue(values.at) : localDateTimeValue(Date.now() + 3600000) }); at.echoField.input.type = "datetime-local"; at.echoField.input.required = true; triggerFields.append(at); triggerFields._fields = { at };
+    } else if (type === "daily") {
+      const at = field({ label: t("automation.time"), value: values.type === "daily" ? values.at : "09:00" }); at.echoField.input.type = "time"; at.echoField.input.required = true; triggerFields.append(at); triggerFields._fields = { at };
+    } else if (type === "interval") {
+      const every = field({ label: t("automation.repeatEvery"), value: values.type === "interval" ? values.every : "30", type: "number" });
+      every.echoField.input.required = true; every.echoField.input.min = "1"; every.echoField.input.step = "1";
+      const unit = selectField({ label: t("automation.unit"), value: values.type === "interval" ? values.unit : "minutes", options: ["seconds", "minutes", "hours", "days"].map((u) => ({ value: u, label: t(`automation.unit_${u}`) })) });
+      triggerFields.append(every, unit); triggerFields._fields = { every, unit };
+    } else {
+      const task = selectField({ label: t("automation.whenTask"), value: values.type === "event" ? values.instanceId : "", options: [{ value: "", label: t("shortcut.programPlaceholder") }, ...state.instances.map((v) => ({ value: v.id, label: v.name }))] });
+      const event = selectField({ label: t("automation.when"), value: values.type === "event" ? values.event : "started", options: ["started", "stopped", "changed"].map((v) => ({ value: v, label: t(`automation.eventLabel_${v}`) })) });
+      triggerFields.append(task, event); triggerFields._fields = { task, event };
+    }
+  }
+  function addAction(value = {}) {
+    const task = selectField({ label: t("automation.task"), value: value.instanceId || "", options: [{ value: "", label: t("shortcut.programPlaceholder") }, ...state.instances.map((v) => ({ value: v.id, label: `${v.name} · ${v.deviceName || t("common.local")}` }))] });
+    const action = selectField({ label: t("automation.action"), value: value.action || "start", options: ["start", "stop", "toggle"].map((v) => ({ value: v, label: t(`common.${v}`) })) });
+    const row = { task, action, remove: null };
+    const remove = makeIconButton({ icon: "minus", label: t("common.remove"), className: "em-shortcut-step-control", onClick: () => { if (rows.length <= 1) return; rows.splice(rows.indexOf(row), 1); task.remove(); action.remove(); remove.remove(); updateRows(); } });
+    row.remove = remove; rows.push(row); actions.append(task, action, remove); updateRows();
+  }
+  function updateRows() { count.textContent = t("shortcut.steps", { count: rows.length }); add.disabled = rows.length >= 50; rows.forEach((r) => { r.remove.disabled = rows.length <= 1; }); }
+  (item?.actions || [{}]).forEach(addAction);
+  triggerType.echoField.input.addEventListener("change", buildTrigger); buildTrigger();
+  const enabled = document.createElement("label"); enabled.className = "em-automation-enabled";
+  const enabledInput = document.createElement("input"); enabledInput.type = "checkbox"; enabledInput.checked = item?.enabled ?? true;
+  const enabledText = document.createElement("span"); enabledText.textContent = t("automation.enableAutomation"); enabled.append(enabledInput, enabledText);
+  const actionTitle = document.createElement("p"); actionTitle.className = "em-shortcut-step-count"; actionTitle.textContent = t("automation.actions");
+  content.append(name, basic, triggerType, triggerFields, enabled, actionTitle, actions, toolbar);
+  let dialog;
+  const save = makeTextAction({ label: t("common.save"), icon: "checkmark", color: "blue", onClick: async () => {
+    save.disabled = true;
+    try {
+      const fields = triggerFields._fields; const type = triggerType.echoField.input.value;
+      if ((type === "once" || type === "daily") && !fields.at.echoField.input.value) throw new Error(t("automation.timeRequired"));
+      const trigger = type === "once" ? { type, at: new Date(fields.at.echoField.input.value).toISOString() } : type === "daily" ? { type, at: fields.at.echoField.input.value } : type === "interval" ? { type, every: Number(fields.every.echoField.input.value), unit: fields.unit.echoField.input.value } : { type, instanceId: fields.task.echoField.input.value, event: fields.event.echoField.input.value };
+      const payload = { name: name.echoField.input.value.trim(), icon: icon.echoField.input.value.trim(), color: color.echoField.input.value.trim(), enabled: enabledInput.checked, trigger, actions: rows.map((r) => ({ instanceId: r.task.echoField.input.value, action: r.action.echoField.input.value })) };
+      if (!/^[a-z0-9][a-z0-9._-]{0,119}$/i.test(payload.icon)) throw new Error(t("error.shortcutIconInvalid"));
+      await api(item ? `/api/automations/${item.id}` : "/api/automations", { method: item ? "PUT" : "POST", body: JSON.stringify(payload) }); dialog.echoModal.close(); await refreshAutomations(); showFeedback(t("automation.saved"), "success");
+    }
+    catch (error) { showFeedback(error.message, "error"); } finally { save.disabled = false; }
+  } });
+  const buttons = [makeTextAction({ label: t("common.cancel"), icon: "xmark", color: "gray", onClick: () => dialog.echoModal.close() })];
+  if (item) buttons.push(makeTextAction({ label: t("common.delete"), icon: "trash", color: "red", onClick: () => {
+    const confirmation = createEchoModal({ icon: "trash", title: t("automation.deleteTitle", { name: item.name }), addition: t("automation.deleteAddition"), className: "em-confirm-modal", actions: [
+      makeTextAction({ label: t("common.cancel"), icon: "xmark", color: "gray", onClick: () => confirmation.echoModal.destroy() }),
+      makeTextAction({ label: t("common.delete"), icon: "trash", color: "red", onClick: async () => { try { await api(`/api/automations/${item.id}`, { method: "DELETE" }); confirmation.echoModal.destroy(); dialog.echoModal.close(); await refreshAutomations(); } catch (error) { showFeedback(error.message, "error"); } } }),
+    ] }); confirmation.classList.add("em-editor-overlay"); $("#em-modal-root").append(confirmation); confirmation.echoModal.open();
+  } }));
+  buttons.push(save);
+  dialog = shortcutDialog({ icon: "timer", title: item ? t("automation.editTitle") : t("automation.addTitle"), addition: t("automation.addition"), content, actions: buttons, className: "em-editor-modal em-shortcut-editor-modal" });
 }
 
 function moveShortcutAtPoint(x, y) {
@@ -2124,21 +2307,25 @@ function initializeSettingsPanels() {
 
 function setView(index) {
   state.currentView = index;
+  if (index !== 2) window.clearTimeout(automationPoll);
   $("#em-task-view").hidden = index !== 0;
   $("#em-shortcut-view").hidden = index !== 1;
-  $("#em-settings-view").hidden = index !== 2;
-  $("#em-add-action").hidden = index === 2;
-  $(".em-floating-actions--left").setAttribute("aria-label", index === 1 ? t("navigation.addShortcut") : t("navigation.addInstance"));
-  const inTaskView = index !== 2;
+  $("#em-automation-view").hidden = index !== 2;
+  $("#em-settings-view").hidden = index !== 3;
+  $("#em-add-action").hidden = index === 3;
+  const addLabel = index === 1 ? t("navigation.addShortcut") : index === 2 ? t("automation.addTitle") : t("navigation.addInstance");
+  $(".em-floating-actions--left").setAttribute("aria-label", addLabel);
+  const inTaskView = index !== 3;
   $("#em-refresh-container").hidden = false;
-  const refreshLabel = index === 1 ? t("navigation.refreshShortcuts") : inTaskView ? t("navigation.refreshTasks") : t("navigation.shutdown");
+  const refreshLabel = index === 1 ? t("navigation.refreshShortcuts") : index === 2 ? t("automation.refresh") : inTaskView ? t("navigation.refreshTasks") : t("navigation.shutdown");
   $("#em-refresh-container").setAttribute("aria-label", refreshLabel);
   refreshButton.setAttribute("aria-label", refreshLabel);
   refreshButton.title = refreshLabel;
   refreshButton.hidden = !inTaskView;
-  shutdownButton.hidden = index !== 2;
+  shutdownButton.hidden = index !== 3;
   if (index === 1) void refreshShortcuts();
-  if (index === 2) {
+  if (index === 2) void refreshAutomations();
+  if (index === 3) {
     void refreshDevices(true).then((loaded) => loaded && state.currentView === 2 ? probeDevices() : undefined);
   }
 }
@@ -2292,7 +2479,7 @@ function initManagerPreferences() {
 }
 
 $("#em-add-action").append(makeIconButton({
-  icon: "plus", label: t("common.add"), color: "yellow", className: "em-float-action em-float-action--add", onClick: () => state.currentView === 1 ? openShortcutEditor() : openInstanceEditor(),
+  icon: "plus", label: t("common.add"), color: "yellow", className: "em-float-action em-float-action--add", onClick: () => state.currentView === 1 ? openShortcutEditor() : state.currentView === 2 ? openAutomationEditor() : openInstanceEditor(),
 }));
 
 const refreshButton = makeIconButton({
@@ -2311,6 +2498,7 @@ const refreshButton = makeIconButton({
         showFeedback(t("shortcut.refreshed"), "success");
         return;
       }
+      if (state.currentView === 2) { await refreshAutomations(); showFeedback(t("automation.refreshed"), "success"); return; }
       const refreshed = await refreshInstances(false);
       if (refreshed) showFeedback(t("settings.updated"), "success");
     } finally {
@@ -2383,3 +2571,4 @@ api("/api/auth/session").then((user) => { state.currentUser = user.username; $("
 void refreshDevices(true);
 void loadInstances();
 void refreshShortcuts();
+void refreshAutomations();

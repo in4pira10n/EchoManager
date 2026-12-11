@@ -24,6 +24,7 @@ const (
 type Device struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
+	Icon        string `json:"icon,omitempty"`
 	Address     string `json:"address"`
 	Platform    string `json:"platform"`
 	Transport   string `json:"transport"`
@@ -40,6 +41,7 @@ type Device struct {
 
 type deviceInput struct {
 	Name        string `json:"name"`
+	Icon        string `json:"icon"`
 	Address     string `json:"address"`
 	Platform    string `json:"platform"`
 	Transport   string `json:"transport"`
@@ -79,6 +81,7 @@ func (m *instanceManager) deviceLocked(id string) (Device, bool) {
 func normalizeDeviceInput(input deviceInput) Device {
 	device := Device{
 		Name:        strings.TrimSpace(input.Name),
+		Icon:        strings.TrimSpace(input.Icon),
 		Address:     strings.Trim(strings.TrimSpace(input.Address), "[]"),
 		Platform:    strings.ToLower(strings.TrimSpace(input.Platform)),
 		Transport:   strings.ToLower(strings.TrimSpace(input.Transport)),
@@ -216,18 +219,36 @@ func (m *instanceManager) createDevice(input deviceInput) (Device, error) {
 func (m *instanceManager) updateDevice(id string, input deviceInput) (Device, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if id == localDeviceID {
+		device := normalizeDeviceInput(input)
+		device.ID = localDeviceID
+		device.Transport = "local"
+		device.Platform = runtime.GOOS
+		device.Status = deviceStatusOnline
+		if device.Name == "" {
+			device.Name = m.localDevice.Name
+		}
+		if device.Address == "" {
+			device.Address = m.localDevice.Address
+		}
+		m.localDevice = device
+		if err := m.saveLocked(); err != nil {
+			return Device{}, err
+		}
+		return device, nil
+	}
 	index := m.deviceIndexLocked(id)
 	if index < 0 {
 		return Device{}, apiError{status: http.StatusNotFound, message: uiText("backend.device.message018")}
 	}
-	for _, instance := range m.instances {
-		if instance.DeviceID == id && (instance.PID > 0 || isActiveStatus(instance.Status)) {
-			return Device{}, apiError{status: http.StatusConflict, message: uiText("backend.device.message019")}
-		}
-	}
 	device := normalizeDeviceInput(input)
 	device.ID = id
 	previous := m.devices[index]
+	for _, instance := range m.instances {
+		if instance.DeviceID == id && (instance.PID > 0 || isActiveStatus(instance.Status)) && (device.Address != previous.Address || device.Platform != previous.Platform || device.Transport != previous.Transport || device.Port != previous.Port || device.Username != previous.Username || device.AuthType != previous.AuthType || device.KeyPath != previous.KeyPath || device.InsecureTLS != previous.InsecureTLS || device.Password != "") {
+			return Device{}, apiError{status: http.StatusConflict, message: uiText("backend.device.message019")}
+		}
+	}
 	if device.Password == "" {
 		device.Password = previous.Password
 	}
@@ -275,12 +296,14 @@ func (m *instanceManager) listDeviceResponses() []deviceResponse {
 		counts[id]++
 	}
 
-	hostname, _ := os.Hostname()
-	localAddress := firstLANIPv4()
-	local := Device{
-		ID: localDeviceID, Name: hostname, Address: localAddress,
-		Platform: runtime.GOOS, Transport: "local", Status: deviceStatusOnline,
+	local := m.localDevice
+	if local.Name == "" {
+		local.Name, _ = os.Hostname()
 	}
+	if local.Address == "" {
+		local.Address = firstLANIPv4()
+	}
+	local.Status = deviceStatusOnline
 	result := []deviceResponse{{Device: local, InstanceCount: counts[localDeviceID]}}
 	for _, device := range m.devices {
 		result = append(result, deviceResponse{
@@ -318,7 +341,7 @@ func (m *instanceManager) handleDevices(w http.ResponseWriter, r *http.Request) 
 
 func (m *instanceManager) handleDevice(w http.ResponseWriter, r *http.Request, path string) {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 0 || !idPattern.MatchString(parts[0]) {
+	if len(parts) == 0 || (parts[0] != localDeviceID && !idPattern.MatchString(parts[0])) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": uiText("backend.device.message021")})
 		return
 	}

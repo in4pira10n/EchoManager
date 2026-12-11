@@ -48,6 +48,10 @@ func Run() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	automations, err := newAutomationStore(config.DataDir, manager)
+	if err != nil {
+		log.Fatal(err)
+	}
 	auth, err := newAuthManager(config.DataDir)
 	if err != nil {
 		log.Fatal(err)
@@ -63,6 +67,8 @@ func Run() {
 	mux.Handle("/api/settings", settings.handler(auth))
 	mux.Handle("/api/shortcuts", shortcuts.handler(auth))
 	mux.Handle("/api/shortcuts/", shortcuts.handler(auth))
+	mux.Handle("/api/automations", automations.handler(auth))
+	mux.Handle("/api/automations/", automations.handler(auth))
 	mux.Handle("/api/manager/shutdown", managerShutdownAPIHandler(auth, func() {
 		select {
 		case shutdownRequests <- struct{}{}:

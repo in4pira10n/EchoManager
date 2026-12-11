@@ -52,6 +52,10 @@ func isActiveStatus(status string) bool {
 type Instance struct {
 	ID                string            `json:"id"`
 	Name              string            `json:"name"`
+	TaskType          string            `json:"taskType,omitempty"`
+	Description       string            `json:"description,omitempty"`
+	ExecutionTarget   string            `json:"executionTarget,omitempty"`
+	RunCount          int               `json:"runCount,omitempty"`
 	DeviceID          string            `json:"deviceId,omitempty"`
 	ExecutablePath    string            `json:"executablePath"`
 	ConfiguredPort    int               `json:"configuredPort"`
@@ -68,8 +72,9 @@ type Instance struct {
 }
 
 type persistedState struct {
-	Instances []persistedInstance `json:"instances"`
-	Devices   []persistedDevice   `json:"devices,omitempty"`
+	Instances   []persistedInstance `json:"instances"`
+	Devices     []persistedDevice   `json:"devices,omitempty"`
+	LocalDevice *Device             `json:"localDevice,omitempty"`
 }
 
 type persistedInstance struct {
@@ -107,6 +112,7 @@ type instanceManager struct {
 	settings               *managerSettingsStore
 	instances              []Instance
 	devices                []Device
+	localDevice            Device
 	secretKey              []byte
 	secretKeyPath          string
 	remoteActionGeneration map[string]uint64
@@ -134,6 +140,8 @@ func newInstanceManager(dataDir string) (*instanceManager, error) {
 		remoteActionGeneration: make(map[string]uint64),
 		running:                make(map[string]*managedProcess),
 	}
+	hostname, _ := os.Hostname()
+	m.localDevice = Device{ID: localDeviceID, Name: hostname, Address: firstLANIPv4(), Platform: runtime.GOOS, Transport: "local", Status: deviceStatusOnline}
 	if key, err := loadDeviceSecretKey(m.secretKeyPath); err != nil {
 		return nil, err
 	} else {
@@ -147,6 +155,13 @@ func newInstanceManager(dataDir string) (*instanceManager, error) {
 		var state persistedState
 		if err := json.Unmarshal(content, &state); err != nil {
 			return nil, fmt.Errorf("read instance database: %w", err)
+		}
+		if state.LocalDevice != nil {
+			m.localDevice = *state.LocalDevice
+			m.localDevice.ID = localDeviceID
+			m.localDevice.Transport = "local"
+			m.localDevice.Platform = runtime.GOOS
+			m.localDevice.Status = deviceStatusOnline
 		}
 		seenDevices := make(map[string]bool)
 		for _, saved := range state.Devices {
@@ -246,7 +261,8 @@ func (m *instanceManager) saveLocked() error {
 		}
 		devices = append(devices, saved)
 	}
-	content, err := json.MarshalIndent(persistedState{Instances: instances, Devices: devices}, "", "  ")
+	local := m.localDevice
+	content, err := json.MarshalIndent(persistedState{Instances: instances, Devices: devices, LocalDevice: &local}, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -383,14 +399,13 @@ func (m *instanceManager) refreshLocalStates() {
 			continue
 		}
 		if len(portListeners) > 0 {
-			message := fmt.Sprintf(uiText("backend.manager.message006"), snapshot.ConfiguredPort)
-			if current.Status != statusException || current.Error != message || current.PID != 0 || current.ActualPort != snapshot.ConfiguredPort {
-				current.Status = statusException
+			if current.Status != statusStopped || current.Error != "" || current.PID != 0 || current.ActualPort != 0 {
+				current.Status = statusStopped
 				current.PID = 0
-				current.ActualPort = snapshot.ConfiguredPort
+				current.ActualPort = 0
 				current.StartedAt = ""
 				current.ProcessStartToken = ""
-				current.Error = message
+				current.Error = ""
 				changed = true
 			}
 			continue
@@ -530,8 +545,17 @@ func (m *instanceManager) publicInstance(instance Instance) instanceResponse {
 		response.DeviceID = localDeviceID
 	}
 	if response.DeviceID == localDeviceID {
-		response.DeviceName, _ = os.Hostname()
-		response.DeviceAddress = firstLANIPv4()
+		m.mu.Lock()
+		local := m.localDevice
+		m.mu.Unlock()
+		response.DeviceName = local.Name
+		response.DeviceAddress = local.Address
+		if response.DeviceName == "" {
+			response.DeviceName, _ = os.Hostname()
+		}
+		if response.DeviceAddress == "" {
+			response.DeviceAddress = firstLANIPv4()
+		}
 		response.DevicePlatform = runtime.GOOS
 	} else {
 		m.mu.Lock()
@@ -768,13 +792,16 @@ func (m *instanceManager) start(id string) error {
 		m.mu.Unlock()
 		return apiError{status: http.StatusBadRequest, message: err.Error()}
 	}
-	if err := checkPortAvailable(instance.ConfiguredPort); err != nil {
-		m.instances[index].Status = statusException
-		m.instances[index].Error = err.Error()
-		m.appendLogLocked(id, err.Error())
-		_ = m.saveLocked()
-		m.mu.Unlock()
-		return apiError{status: http.StatusConflict, message: err.Error()}
+	if instance.TaskType != "oneShot" {
+		if err := checkPortAvailable(instance.ConfiguredPort); err != nil {
+			m.instances[index].Status = statusStopped
+			m.instances[index].PID = 0
+			m.instances[index].ActualPort = 0
+			m.instances[index].Error = ""
+			_ = m.saveLocked()
+			m.mu.Unlock()
+			return apiError{status: http.StatusConflict, message: err.Error()}
+		}
 	}
 
 	logPath := m.logPath(id)
@@ -784,7 +811,11 @@ func (m *instanceManager) start(id string) error {
 		return apiError{status: http.StatusInternalServerError, message: uiText("backend.manager.message022") + err.Error()}
 	}
 	_, _ = fmt.Fprintf(logFile, uiText("backend.manager.message023"), time.Now().Format(time.RFC3339), instance.Name)
-	cmd := exec.Command(instance.ExecutablePath, instance.Arguments...)
+	args := append([]string(nil), instance.Arguments...)
+	if instance.TaskType == "oneShot" && strings.TrimSpace(instance.ExecutionTarget) != "" {
+		args = append(args, instance.ExecutionTarget)
+	}
+	cmd := exec.Command(instance.ExecutablePath, args...)
 	cmd.Dir = filepath.Dir(instance.ExecutablePath)
 	cmd.Env = mergedEnvironment(instance.Environment)
 	cmd.Stdout = logFile
@@ -820,7 +851,9 @@ func (m *instanceManager) start(id string) error {
 	m.mu.Unlock()
 
 	go m.waitForExit(id, mp)
-	go m.monitorReadiness(id, mp, instance.ConfiguredPort)
+	if instance.TaskType != "oneShot" {
+		go m.monitorReadiness(id, mp, instance.ConfiguredPort)
+	}
 	return nil
 }
 
@@ -946,6 +979,10 @@ func (m *instanceManager) waitForExit(id string, process *managedProcess) {
 		if instance.Status == statusStopping {
 			instance.Status = statusStopped
 			instance.Error = ""
+		} else if instance.TaskType == "oneShot" {
+			instance.Status = statusStopped
+			instance.Error = ""
+			instance.RunCount++
 		} else if process.expected && instance.Status == statusException {
 			// Preserve the readiness failure that caused the process to be terminated.
 		} else {
@@ -1189,7 +1226,13 @@ func validateInstanceForPlatform(instance *Instance, platform string) error {
 	if err := validateTargetExecutable(instance.ExecutablePath, platform); err != nil {
 		return apiError{status: http.StatusBadRequest, message: err.Error()}
 	}
-	if instance.ConfiguredPort < 1 || instance.ConfiguredPort > 65535 {
+	if instance.TaskType != "oneShot" && (instance.ConfiguredPort < 1 || instance.ConfiguredPort > 65535) {
+		return apiError{status: http.StatusBadRequest, message: uiText("error.invalidPort")}
+	}
+	if instance.TaskType == "" {
+		instance.TaskType = "persistent"
+	}
+	if instance.TaskType != "persistent" && instance.TaskType != "oneShot" {
 		return apiError{status: http.StatusBadRequest, message: uiText("error.invalidPort")}
 	}
 	if instance.Arguments == nil {

@@ -17,13 +17,16 @@ EchoManager is a lightweight, local-first process manager for registering and op
 ## Features
 
 - Register, edit, start, stop, and remove application instances.
+- Choose persistent services or one-shot tasks. One-shot tasks accept an execution parameter and track completed runs without requiring a service port.
 - Track process state, PID, configured service port, and startup time.
 - Capture each managed process's standard output and standard error in per-instance logs.
 - Store cropped instance icons locally.
 - Refresh instance state on demand; startup readiness is checked while a newly started process is settling.
 - Access the manager from the host or another device on the local network with an administrator account.
 - Register remote macOS / Linux devices over SSH and Windows devices over HTTPS WinRM, then manage their instances from the central Manager.
+- Edit device names and avatars, including the local device, while keeping task cards in sync.
 - Run ordered shortcuts to start, stop, restart, open, or toggle instances, with optional conditions based on instance state.
+- Create automations triggered at a date and time, on a daily or repeating schedule, or when an instance changes state.
 - Use the system, light, or dark appearance and a configurable accent color.
 
 EchoManager starts the configured executable directly with argument and environment arrays on the selected target device. Local processes use Go's parameterized process APIs. Remote Unix processes are launched through a generated, quoted Bash script over SSH; remote Windows processes are launched through a generated PowerShell script over WinRM. Readiness is determined by whether the configured TCP port accepts connections; the manager does not call an application-specific HTTP health endpoint.
@@ -32,7 +35,7 @@ EchoManager starts the configured executable directly with argument and environm
 
 - Go 1.24 or later.
 - Python 3 and Pillow are only needed to regenerate icon assets; see `scripts/requirements-icons.txt`.
-- A separate [EchoKit checkout](https://github.com/in4pira10n/EchoKit). For EchoManager v0.0.3, use EchoKit commit `f8d4a3f` or later for the refreshed SF Symbols. EchoManager serves EchoKit at `/kit/`.
+- A separate [EchoKit checkout](https://github.com/in4pira10n/EchoKit). For EchoManager v0.0.3 and later, use EchoKit commit `f8d4a3f` or later for the refreshed SF Symbols. EchoManager serves EchoKit at `/kit/`.
 - The EchoManager web interface and its own static assets are embedded in the built executable.
 - Remote Unix-like targets need an SSH server and a `bash` shell. The Manager host must have the target host key in its own `~/.ssh/known_hosts`; host-key checking is never silently disabled.
 - Remote Windows targets need PowerShell remoting over HTTPS (WinRM, normally port `5986`). The target certificate is verified by default; skipping verification is an explicit per-device setting for trusted LAN deployments only.

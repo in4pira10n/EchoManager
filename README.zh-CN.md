@@ -7,8 +7,11 @@ EchoManager 是一个本地优先的进程管理器。通过浏览器登记和�
 ## 功能
 
 - 登记、编辑、启停和移除实例，查看启动时间及标准输出和标准错误日志。
+- 可选择持久化任务或一次性任务。一次性任务支持输入执行参数、统计运行次数，不需要配置服务端口。
 - 管理本机和远程设备。macOS 与 Linux 通过 SSH 连接，Windows 通过 HTTPS WinRM 连接。
+- 可编辑设备名称和头像；任务卡片会同步显示更新后的设备名称。
 - 创建多步骤快捷指令，按顺序启动、停止、重启、打开或切换实例。每一步都可以按实例状态设置执行条件。
+- 创建自动化，可按指定时间、每日或重复间隔触发，也可在实例状态变化时触发。
 - 支持裁剪实例图标、调整主题色，以及跟随系统、浅色和深色外观。
 
 实例直接使用配置中的可执行文件、参数和环境变量启动。EchoManager 通过 TCP 端口判断服务是否就绪。关闭管理器会保留受管进程。
@@ -16,7 +19,7 @@ EchoManager 是一个本地优先的进程管理器。通过浏览器登记和�
 ## 安装与运行
 
 1. 从 [GitHub Releases](https://github.com/in4pira10n/EchoManager/releases) 下载适合系统和 CPU 的压缩包并解压。发行页提供 `SHA256SUMS.txt` 供校验。
-2. 准备独立的 [EchoKit checkout](https://github.com/in4pira10n/EchoKit)。EchoManager v0.0.3 请使用 EchoKit 的 `f8d4a3f` 或之后的版本，以使用更新后的 SF Symbols。把 EchoKit 放在程序旁边，或用 `ECHOKIT_DIR` 指定其根目录。
+2. 准备独立的 [EchoKit checkout](https://github.com/in4pira10n/EchoKit)。EchoManager v0.0.3 及之后版本请使用 EchoKit 的 `f8d4a3f` 或之后版本，以使用更新后的 SF Symbols。把 EchoKit 放在程序旁边，或用 `ECHOKIT_DIR` 指定其根目录。
 3. 运行 `EchoManager` 或 Windows 上的 `EchoManager.exe`，在浏览器打开 `http://127.0.0.1:3000`。首次启动时，配置 EchoKit 根目录并创建第一个管理员账号。
 
 从源码运行需要 Go 1.24 或更新版本。如果 EchoKit 位于相邻目录 `../EchoKit`，可在项目根目录运行：
